@@ -72,3 +72,45 @@ it('retries a dropped read but never replays a write', function () {
     expect($attempts['GET'])->toBe(2)
         ->and($attempts['POST'])->toBe(1);
 });
+
+it('passes an opaque continuation token to the next page of feed results', function (string $view, string $path, array $arguments) {
+    Http::preventStrayRequests();
+    Http::fake(['*/'.$path.'*' => Http::response(['data' => [['id' => '123']], 'meta' => ['next_token' => 'next-page-token']])]);
+
+    XConnectorServer::actingAs(connectedUser(['x_id' => '123']))
+        ->tool(XReadFeedTool::class, ['view' => $view, 'pagination_token' => 'previous-page-token', ...$arguments])
+        ->assertHasNoErrors()
+        ->assertSee('next-page-token');
+
+    Http::assertSent(fn ($request) => str_contains($request->url(), '/'.$path.'?')
+        && str_contains($request->url(), 'pagination_token=previous-page-token'));
+})->with([
+    'home' => ['home', 'users/123/timelines/reverse_chronological', []],
+    'mentions' => ['mentions', 'users/123/mentions', []],
+    'recent search' => ['search', 'tweets/search/recent', ['query' => 'from:example']],
+]);
+
+it('requests at least ten posts for recent search', function () {
+    Http::preventStrayRequests();
+    Http::fake(['*/tweets/search/recent*' => Http::response(['data' => []])]);
+
+    XConnectorServer::actingAs(connectedUser(['x_id' => '123']))
+        ->tool(XReadFeedTool::class, ['view' => 'search', 'query' => 'from:example', 'max_results' => 5])
+        ->assertHasNoErrors();
+
+    Http::assertSent(fn ($request) => str_contains($request->url(), '/tweets/search/recent?')
+        && preg_match('/[?&]max_results=10(?:&|$)/', $request->url()) === 1);
+});
+
+it('passes an opaque continuation token when listing direct messages', function () {
+    Http::preventStrayRequests();
+    Http::fake(['*/dm_events*' => Http::response(['data' => [], 'meta' => ['next_token' => 'next-dm-page']])]);
+
+    XConnectorServer::actingAs(connectedUser())
+        ->tool(XDirectMessagesTool::class, ['action' => 'list', 'pagination_token' => 'previous-dm-page'])
+        ->assertHasNoErrors()
+        ->assertSee('next-dm-page');
+
+    Http::assertSent(fn ($request) => str_contains($request->url(), '/dm_events?')
+        && str_contains($request->url(), 'pagination_token=previous-dm-page'));
+});
